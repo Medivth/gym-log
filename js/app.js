@@ -1,5 +1,5 @@
 'use strict';
-const APP_VERSION = '2.3.0';
+const APP_VERSION = '2.4.0';
 
 /* ============================== helpers ============================== */
 const $ = (s, el = document) => el.querySelector(s);
@@ -245,7 +245,8 @@ const BASE_THEME = {
     'Keep your word to yourself first.'
   ],
   gear: {},   // item id -> { name, desc, how, future }
-  medals: {}  // medal id -> { name, desc, how }
+  medals: {}, // medal id -> { name, desc, how }
+  squad: {}   // squad member id -> { name, role, bio, lines, from, until, fate }; a new id adds a member
 };
 let T = BASE_THEME, PACK = null, STORY = null;
 const STEPS = []; // story missions in order: workout number n (in date order) plays mission n
@@ -265,7 +266,7 @@ function packProblem(p) { // returns what is wrong with a pack file, or '' if it
 function applyPack(p) {
   PACK = p && !packProblem(p) ? p : null;
   const th = (PACK && PACK.theme) || {}, list = k => Array.isArray(th[k]) && th[k].length ? th[k] : BASE_THEME[k];
-  T = { ...BASE_THEME, ...th, holds: { ...BASE_THEME.holds, ...(th.holds || {}) }, gear: th.gear || {}, medals: th.medals || {},
+  T = { ...BASE_THEME, ...th, holds: { ...BASE_THEME.holds, ...(th.holds || {}) }, gear: th.gear || {}, medals: th.medals || {}, squad: th.squad || {},
     ranks: list('ranks'), units: list('units'), mentor: list('mentor') };
   STORY = (PACK && PACK.story) || null;
   STEPS.length = 0;
@@ -335,17 +336,25 @@ function liveDuel(x) {
   const last = lastPerformance(x.exId);
   if (!last) return { cls: 'new', text: 'New opponent: set the mark to beat' };
   const done = doneSets(x);
-  if (!done.length) return { cls: 'pending', text: 'Duel: beat your last session' };
+  if (!done.length) return { cls: 'pending', text: 'Not yet engaged' };
   const finished = x.sets.every(s => s.done);
   const r = duelOutcome(done, last.sets, !finished && done.length < last.sets.length);
   if (finished) return { cls: r, text: DUEL_LABEL[r] };
   return { win: { cls: 'win', text: 'Winning the duel' }, draw: { cls: 'draw', text: 'Level with last time' }, loss: { cls: 'loss', text: 'Behind last time' } }[r];
 }
-function updateDuel(i) {
+function updateDuel(i) { // refresh one exercise's fight, and the enemy line at the top, without redrawing the screen
   const el = $('#duel-' + i), x = S.draft && S.draft.exercises && S.draft.exercises[i];
   if (!el || !x) return;
+  const f = foeState(x);
+  if (!f) return;
   const d = liveDuel(x);
-  el.className = 'duel small ' + d.cls; el.innerHTML = duelInner(d);
+  el.className = 'duel small ' + d.cls; el.textContent = d.text;
+  $('#foe-' + i).classList.toggle('beaten', f.beaten);
+  $('#foe-hp-' + i).style.width = Math.round(f.hp * 100) + '%';
+  $('#foe-log-' + i).textContent = foeLog(f);
+  const b = battleTop(S.draft), c = $('#bt-count'), bar = $('#bt-bar');
+  if (c) c.textContent = `${b.down} of ${b.foes} beaten`;
+  if (bar) bar.style.width = b.pct + '%';
 }
 
 /* ---- the oath (weekly goal) and standing in the house ---- */
@@ -578,6 +587,358 @@ function campaignCardHTML() {
     <button class="btn sm block" data-act="sheet" style="margin-top:10px">Character sheet</button></section>`;
 }
 
+/* ============================== the squad ============================== */
+// Six soldiers who serve beside you. What has happened to them is worked out from the workout
+// history, like everything else: a hard-won battle wounds one of them for three missions,
+// and a decisive victory earns a commendation and brings the wounded back a mission sooner.
+// A theme pack can rename them and say when one joins ("from") or is lost ("until", "fate").
+const SQUAD = [
+  { id: 'lead', post: 'lead', name: 'Captain Maren Holt', role: 'Company captain',
+    bio: `Twenty years in the house colours. Has never once raised her voice, and has never needed to.`,
+    face: { skin: '#b98d6b', hair: '#3a2a22', style: 'bun', brow: 'stern', mouth: 'flat' },
+    lines: {
+      welcome: [`New to the section? Good. Your first four sessions set your marks. After that, we fight.`],
+      before: [`Kit checked, straps tight. I want you in the line early.`, `Same drill as always. Do it properly and you will not need luck.`, `I do not need heroes. I need you where I put you, every time.`],
+      decisive: [`That was clean work. Do not let it go to your head.`, `I wrote your name in the report. Twice, by mistake. I left it.`],
+      win: [`The line held. That is the job.`, `Good enough to do again tomorrow. So we will.`],
+      hard: [`We got through. We will not get through like that twice.`, `Ugly, but we are all still answering roll. Mostly.`],
+      training: [`Your marks are on my slate now. That is what you have to beat.`, `Recorded. I will be watching whether the numbers move.`],
+      idle: [`{n} days since I saw you at muster. The section noticed.`, `Your place in the line has stood empty for {n} days. Fill it.`, `Rest is one thing. {n} days is another. Come back.`] } },
+  { id: 'push', post: 'push', name: 'Dace Merrow', role: 'Front rank',
+    bio: `A blacksmith's son who enlisted on a dare. Loud, generous, and first through every door.`,
+    face: { skin: '#e0c2a2', hair: '#b5651d', style: 'tuft', mouth: 'smile', beard: true },
+    lines: {
+      before: [`I am on your left today. Try to keep up.`, `Bet you my bread ration I break through before you do.`, `Shoulders loose, chin down. Let us go and lean on them.`],
+      decisive: [`Did you see them fold? Tell me you saw it.`, `You hit like a siege ram today. I am almost jealous.`],
+      win: [`Not pretty, but they moved and we did not.`, `I will take it. First round is on whoever counted fewest.`],
+      hard: [`They pushed back harder than I liked. Next time we push first.`, `My arms are finished. Yours looked worse.`] } },
+  { id: 'pull', post: 'pull', name: 'Ilsa Venn', role: 'Climber',
+    bio: `Grew up on the sea cliffs gathering eggs. Trusts rope more than people, and says so.`,
+    face: { skin: '#8d6a4f', hair: '#1a1a1a', style: 'long', mouth: 'wry' },
+    lines: {
+      before: [`Rope is coiled. I go first, you haul. Do not drop me.`, `Check your grip before you need it.`, `Quiet hands today. The wall hears everything.`],
+      decisive: [`You pulled the whole line up that wall. I noticed.`, `Nothing slipped. That is the highest praise I have.`],
+      win: [`We got up and over. Nobody fell. Fine.`, `Adequate. I mean that kindly.`],
+      hard: [`Your grip went before the top. Work on it.`, `I carried more rope than I should have. Next time, more pull.`] } },
+  { id: 'legs', post: 'legs', name: 'Bram Oake', role: 'Anchor',
+    bio: `A farmer before the levy. The oldest trooper in the section, and the hardest to move.`,
+    face: { skin: '#cbb394', hair: '#5a4634', style: 'bald', mouth: 'smile', beard: true },
+    lines: {
+      before: [`I will plant on your right. Lean on me if you must.`, `Feet first, friend. Everything else follows the feet.`, `Long day ahead. Eat something.`],
+      decisive: [`Nothing moved you today. I would know. I tried once.`, `That is how a wall stands. Well done.`],
+      win: [`We held our ground. A good day's holding.`, `Steady enough. Steady wins more than people think.`],
+      hard: [`Your legs went early. No shame in it. We build them back.`, `They shifted us a pace. Only a pace.`] } },
+  { id: 'cardio', post: 'cardio', name: 'Tamsin Reyl', role: 'Runner',
+    bio: `The youngest in the section. Carries messages faster than most people can read them.`,
+    face: { skin: '#d9b08c', hair: '#2a211c', style: 'crop', mouth: 'smile' },
+    lines: {
+      before: [`Race you to the ridge. I will give you a head start.`, `I have run the route twice already. It is longer than it looks.`, `Breathe through the nose. The captain says so. I never manage it.`],
+      decisive: [`You kept pace with me! Nobody keeps pace with me.`, `The message got there before they had finished writing the reply.`],
+      win: [`We made the time. That barely counts as sweating.`, `Not our fastest. Not our slowest either.`],
+      hard: [`You were blowing hard by halfway. I slowed down. A bit.`, `We got there late. The captain's face said plenty.`] } },
+  { id: 'medic', post: 'medic', name: 'Jory Ashdown', role: 'Medic',
+    bio: `Has patched up three generations of soldiers and has opinions about all of them.`,
+    face: { skin: '#c9a88a', hair: '#c9c9c4', style: 'side', brow: 'stern', mouth: 'wry', scar: true },
+    lines: {
+      before: [`Try to bring everyone back in one piece. It saves me thread.`, `I have packed extra bandages. That is not an opinion on you.`, `Drink water. Sleep. Nobody listens.`],
+      decisive: [`Nothing to stitch. I hardly know what to do with myself.`, `A quiet tent tonight. Keep doing whatever that was.`],
+      win: [`Scrapes and bruises. I have had worse mornings.`, `Everyone walked back. I call that a good day.`],
+      hard: [`A busy night for me. Train harder and I sleep more.`, `I am running low on thread. Think about that.`],
+      tending: [`{name} is mending. {n} more mission{s} and I will sign the release.`, `{name} keeps asking when. I keep saying {n} more mission{s}.`] } }
+];
+const postOf = s => s.type === 'cardio' ? 'cardio' : (s.routineId === 'pull' || s.routineId === 'legs') ? s.routineId : 'push';
+const say = (m, key, n, v = {}) => { const a = (m.lines && m.lines[key]) || []; return a.length ? a[Math.abs(n) % a.length].replace(/\{(\w+)\}/g, (_, k) => v[k] ?? '') : ''; };
+let squadMemo = null; // cleared on every render
+function squad() {
+  if (squadMemo) return squadMemo;
+  const N = S.sessions.length;
+  const merge = (m, o) => ({ ...m, ...o, face: { ...m.face, ...(o.face || {}) }, lines: { ...m.lines, ...(o.lines || {}) } });
+  const members = SQUAD.map(m => merge(m, T.squad[m.id] || {}));
+  for (const [id, o] of Object.entries(T.squad)) { // members a theme pack adds: they borrow the voice of whoever holds the same post
+    const like = SQUAD.find(m => m.post === o.post);
+    if (!SQUAD.some(m => m.id === id) && like && o.name) members.push({ ...merge(like, o), id });
+  }
+  const st = {};
+  members.forEach(m => { st[m.id] = { out: 0, down: false, wounds: 0, commend: 0, beside: 0 }; });
+  const serving = (m, n) => n >= (m.from || 1) && !(m.until && n > m.until);
+  const fit = (m, n) => serving(m, n) && st[m.id].out < n; // "out" is the last mission they miss
+  const mateFor = (post, n) => members.find(m => m.post === post && fit(m, n)) || null;
+  const events = [];
+  for (let n = 1; n <= N; n++) {
+    const s = S.sessions[n - 1];
+    const ev = { grade: isTraining(n) ? 'training' : battleGrade(s), returned: [], wounded: null, commended: null, beside: null,
+      lost: members.filter(m => m.until === n).map(m => m.id) };
+    members.forEach(m => { const q = st[m.id]; if (q.down && q.out < n) { q.down = false; if (serving(m, n)) ev.returned.push(m.id); } });
+    const mate = mateFor(postOf(s), n);
+    if (mate) { ev.beside = mate.id; st[mate.id].beside++; }
+    if (ev.grade === 'hard') {
+      const pool = members.filter(m => fit(m, n) && m.until !== n);
+      const hit = (mate && mate.until !== n ? mate : null) || (pool.length ? pool[n % pool.length] : null);
+      if (hit) { const q = st[hit.id]; q.out = n + 3; q.down = true; q.wounds++; ev.wounded = hit.id; }
+    } else if (ev.grade === 'decisive') {
+      const who = mate || mateFor('lead', n);
+      if (who) { st[who.id].commend++; ev.commended = who.id; }
+      members.forEach(m => { const q = st[m.id]; if (q.down && q.out > n) q.out--; });
+    }
+    events.push(ev);
+  }
+  members.forEach(m => {
+    const q = st[m.id];
+    m.stats = q;
+    m.status = m.until && N >= m.until ? 'gone' : (m.from || 1) > N + 1 ? 'later' : q.out > N ? 'wounded' : 'fit';
+    m.backIn = Math.max(0, q.out - N);
+  });
+  squadMemo = { members, events, byId: id => members.find(m => m.id === id),
+    mate: post => members.find(m => m.post === post && m.status === 'fit') || null };
+  return squadMemo;
+}
+function squadNotes(ev, q) { // what happened to the section in one mission, as plain sentences
+  if (!ev) return [];
+  const name = id => q.byId(id).name, out = [];
+  ev.returned.forEach(id => out.push(`${name(id)} is back in the line.`));
+  if (ev.wounded) out.push(`${name(ev.wounded)} was wounded and will miss the next three missions.`);
+  if (ev.commended) out.push(`${name(ev.commended)} was commended for the day's work.`);
+  (ev.lost || []).forEach(id => out.push(`${name(id)} is gone. ${q.byId(id).fate || ''}`.trim()));
+  return out;
+}
+function comradeRemark() { // who speaks to you on the Today screen, and what they say
+  const q = squad(), N = S.sessions.length, day = Math.floor(dateFromISO(isoDate()).getTime() / DAY);
+  const lead = q.members.find(m => m.post === 'lead' && m.status === 'fit');
+  if (!N) return lead ? { m: lead, text: say(lead, 'welcome', 0) } : null;
+  const idle = Math.floor((Date.now() - S.sessions[N - 1].start) / DAY);
+  if (idle >= 3 && lead) return { m: lead, text: say(lead, 'idle', day, { n: idle }) };
+  const hurt = q.members.find(m => m.status === 'wounded'), medic = q.mate('medic');
+  if (hurt && medic && day % 2 === 0) return { m: medic, text: say(medic, 'tending', day, { name: hurt.name, n: hurt.backIn, s: hurt.backIn === 1 ? '' : 's' }) };
+  const r = routineById(nextRoutineId());
+  const m = (r && q.mate(postOf({ type: r.type, routineId: r.id }))) || lead || q.members.find(x => x.status === 'fit');
+  return m ? { m, text: say(m, 'before', day) } : null;
+}
+
+// Drawn portraits. Each face is built from a few parts so that no two soldiers look alike.
+function portraitSVG(m) {
+  const f = m.face, dark = '#1a1a1a', eye = f.eye || dark;
+  const cap = `<path d="M20.5 27c-1-9 4-14 11.5-14s12.5 5 11.5 14c-2-5-6-7-11.5-7s-9.5 2-11.5 7z"/>`;
+  const hair = {
+    crop: cap,
+    bun: cap + `<circle cx="32" cy="10.5" r="4.5"/>`,
+    long: `<path d="M20 28c-2-10 4-16 12-16s14 6 12 16l1 20h-6l1-19c-2-4-5-6-8-6s-6 2-8 6l1 19h-6z"/>`,
+    tuft: `<path d="M20.5 27c-1-6 1-10 3-12l2 3 2-6 3 4 3-5 2 5 4-3 1 6 3-1c1 3 1 6 0 9-2-5-6-7-11.5-7s-9.5 2-11.5 7z"/>`,
+    side: `<path d="M20.6 31c-1.8-5-.8-10 1.6-12.5l.8 7zM43.4 31c1.8-5 .8-10-1.6-12.5l-.8 7z"/>`,
+    bald: ''
+  }[f.style] || '';
+  const brow = f.brow === 'stern' ? 'M25 24.4l5 1.7M39 24.4l-5 1.7' : 'M25 25.4l5-.4M39 25.4l-5-.4';
+  const mouth = { smile: 'M28.5 36q3.5 2.6 7 0', flat: 'M29 36.6h6', wry: 'M28.5 36.8q4 .8 7-1.2' }[f.mouth] || 'M29 36.6h6';
+  return `<svg class="face ${m.status || 'fit'}" viewBox="0 0 64 64" role="img" aria-label="${esc(m.name)}">
+    <rect width="64" height="64" fill="#16211b"/>
+    <path d="M6 64c1-13 9-17 26-17s25 4 26 17z" fill="#1d4a32"/><rect x="27.5" y="39" width="9" height="10" fill="${f.skin}"/>
+    <path d="M26 47l6 7 6-7" fill="none" stroke="#0f1a14" stroke-width="2.5"/>
+    ${f.style === 'long' ? `<g fill="${f.hair}">${hair}</g>` : ''}
+    <ellipse cx="32" cy="29" rx="11.5" ry="13.5" fill="${f.skin}"/>
+    ${f.beard ? `<path d="M21.5 31c0 9 4 13 10.500 13s10.500-4 10.500-13c-2 5-5 6-10.500 6s-8.500-1-10.500-6z" fill="${f.hair}"/>` : ''}
+    ${f.style === 'long' ? `<path d="M20.5 27c-1-9 4-14 11.5-14s12.500 5 11.500 14c-2-5-6-7-11.500-7s-9.500 2-11.500 7z" fill="${f.hair}"/>` : `<g fill="${f.hair}">${hair}</g>`}
+    <circle cx="27.5" cy="29" r="1.4" fill="${eye}"/><circle cx="36.5" cy="29" r="1.4" fill="${eye}"/>
+    <path d="${brow}" stroke="${dark}" stroke-width="1.4" stroke-linecap="round" fill="none"/>
+    <path d="${mouth}" stroke="${f.beard ? '#f0e6d8' : '#5a2f28'}" stroke-width="1.4" stroke-linecap="round" fill="none"/>
+    ${f.scar ? '<path d="M38.500 21.500l2.500 8" stroke="#7a3b32" stroke-width="1.2" stroke-linecap="round"/>' : ''}
+    ${m.status === 'wounded' ? '<path d="M20.300 22.600l23.400-3v4.600l-23.400 3z" fill="#e6dfcf"/>' : ''}</svg>`;
+}
+const comradeHTML = (m, text, note = '') => `<div class="comrade">${portraitSVG(m)}<div class="grow">
+  <div><b>${esc(m.name)}</b> <span class="small muted">${esc(m.role)}${note ? ' · ' + esc(note) : ''}</span></div>
+  ${text ? `<div class="small said">“${esc(text)}”</div>` : ''}</div></div>`;
+
+/* ============================== the battle (a workout in progress) ============================== */
+// While you lift, each exercise is a fight with your last session. Every set you tick lands a blow
+// on it, and the bar only empties when the duel is truly won under the duel rules.
+const bestMemo = new Map(); // cleared on every render
+function bestEver(exId) { // best estimated 1-rep max in any finished workout
+  if (!bestMemo.has(exId)) {
+    let b = 0;
+    for (const s of S.sessions) for (const x of (s.exercises || [])) if (x.exId === exId) for (const st of x.sets) b = Math.max(b, e1rm(num(st.w) || 0, num(st.r) || 0));
+    bestMemo.set(exId, b);
+  }
+  return bestMemo.get(exId);
+}
+function cmpSet(a, b) { // 1 if set a beats set b, -1 if it falls short, 0 if they are level
+  const aw = num(a.w) || 0, ar = num(a.r) || 0, bw = num(b.w) || 0, br = num(b.r) || 0;
+  const [x, y] = aw > 0 && bw > 0 ? [e1rm(aw, ar), e1rm(bw, br)] : aw > 0 || bw > 0 ? [aw * 1000 + ar, bw * 1000 + br] : [ar, br];
+  return x > y * 1.001 ? 1 : x < y * 0.999 ? -1 : 0;
+}
+// kind of blow: [what to call it, what it tells you, damage in "sets"]
+const BLOW = {
+  heavy: ['Heavy blow', 'Your best ever on this lift.', 1.5],
+  hit: ['Clean hit', 'Better than the same set last time.', 1],
+  extra: ['Extra strike', 'A set you did not do last time.', 1],
+  clash: ['Blades lock', 'You matched the same set last time.', 0.5],
+  glance: ['Glancing blow', 'That set fell short of last time.', 0.25]
+};
+function foeState(x) {
+  const last = lastPerformance(x.exId);
+  if (!last) return null;
+  const best = bestEver(x.exId), max = last.sets.length;
+  let dmg = 0;
+  const blows = x.sets.map((s, j) => {
+    if (!(s.done && num(s.r) > 0)) return null;
+    const opp = last.sets[j], c = opp ? cmpSet(s, opp) : 2;
+    const kind = c === 2 ? 'extra' : c > 0 ? (best > 0 && e1rm(num(s.w) || 0, num(s.r)) > best + 0.01 ? 'heavy' : 'hit') : c === 0 ? 'clash' : 'glance';
+    dmg += BLOW[kind][2];
+    return kind;
+  });
+  const done = doneSets(x), finished = x.sets.every(s => s.done);
+  const beaten = done.length > 0 && (finished || done.length >= max) && duelOutcome(done, last.sets) === 'win';
+  return { last, blows, beaten, result: finished && done.length ? duelOutcome(done, last.sets) : null, hp: beaten ? 0 : Math.max(0.08, 1 - dmg / max), lastKind: [...blows].reverse().find(Boolean) || null };
+}
+const foeLog = f => f.beaten ? 'Beaten. This duel is yours.' : f.result === 'draw' ? 'It held. Honours even.' : f.result === 'loss' ? 'It stood its ground this time.' : f.lastKind ? `${BLOW[f.lastKind][0]}. ${BLOW[f.lastKind][1]}` : 'Tick a set to strike.';
+function foeHTML(x, i) {
+  const f = foeState(x), dl = liveDuel(x);
+  if (!f) return `<div class="foe new"><div class="foe-row"><span class="foe-name">First time here</span><span class="duel small new" id="duel-${i}">Set the mark to beat</span></div></div>`;
+  return `<div class="foe${f.beaten ? ' beaten' : ''}" id="foe-${i}">
+    <div class="foe-row"><span class="foe-name">${IC.swords} Your last session</span><span class="duel small ${dl.cls}" id="duel-${i}">${esc(dl.text)}</span></div>
+    <div class="foe-bar"><i id="foe-hp-${i}" style="width:${Math.round(f.hp * 100)}%"></i></div>
+    <div class="small muted" id="foe-log-${i}">${foeLog(f)}</div></div>`;
+}
+function battleTop(d) {
+  let foes = 0, down = 0, hp = 0;
+  d.exercises.forEach(x => { const f = foeState(x); if (f) { foes++; hp += f.hp; if (f.beaten) down++; } });
+  return { foes, down, pct: foes ? Math.round(hp / foes * 100) : 0 };
+}
+function battleTopHTML(d) {
+  const mate = squad().mate(postOf(d)), n = S.sessions.length + 1;
+  let h = '<section class="card battle">';
+  if (d.type !== 'cardio') {
+    const b = battleTop(d);
+    h += b.foes
+      ? `<div class="row between"><div class="house">The enemy line</div><span class="small" id="bt-count">${b.down} of ${b.foes} beaten</span></div>
+         <div class="foe-bar big"><i id="bt-bar" style="width:${b.pct}%"></i></div>`
+      : `<div class="house">First muster</div><div class="small muted">Nothing to beat yet. What you do today becomes the mark for next time.</div>`;
+  }
+  if (mate) h += comradeHTML(mate, say(mate, 'before', n), 'beside you today');
+  return (d.type === 'cardio' && !mate) ? '' : h + '</section>';
+}
+function strike(i, kind) { // the foe flinches and the phone taps when a blow lands
+  const box = $('#foe-' + i);
+  if (box) { box.classList.remove('struck'); void box.offsetWidth; box.classList.add('struck'); }
+  if (S.settings.vibrate && navigator.vibrate) navigator.vibrate(kind === 'heavy' ? [40, 50, 90] : kind === 'hit' || kind === 'extra' ? 35 : 15);
+}
+
+/* ============================== the after-action report ============================== */
+const OUTCOME = {
+  decisive: ['Stronger than last time, and it told. They broke before you tired.', 'You won more duels than you lost. The field is yours.'],
+  win: ['You matched your last showing. The line held.', 'Level with last time. Ground kept, nothing given.'],
+  hard: ['You fell short of last time, and the line paid for it. But you were there, and it held.', 'A hard day. Showing up is what kept it from being worse.'],
+  training: ['Your marks are recorded. From now on, this is what you have to beat.']
+};
+function snapshot() { // what you hold right now, so a finished workout can show what changed
+  squadMemo = null; duelCache.clear(); bestMemo.clear();
+  const g = gameStats(), eq = equipped(g);
+  return { g, rank: rankAt(g.n), eq: Object.fromEntries(Object.entries(eq).map(([k, it]) => [k, it.id])),
+    medals: MEDALS.filter(m => earnedBy(g, m)).map(m => m.id), holds: g.holds.map(h => h.lvl) };
+}
+function nextUnlock(g) { // the locked item or medal you are closest to
+  const all = [...GEAR.flatMap(slotTiers), ...MEDALS.map(m => themed('medals', m))].filter(it => it.stat && !it.future && !earnedBy(g, it));
+  all.sort((a, b) => g[b.stat] / b.target - g[a.stat] / a.target);
+  return all[0] || null;
+}
+function openReport(s, before, after) {
+  const n = S.sessions.indexOf(s) + 1, q = squad(), ev = q.events[n - 1] || { grade: 'win', returned: [], lost: [] };
+  const st = STEPS[n - 1], res = stepResult(n);
+  const steps = []; // [html, how long to wait before the next block appears]
+  if (s.type === 'cardio') {
+    let prev = null;
+    for (const p of S.sessions) { if (p.start >= s.start) break; if (p.type === 'cardio') prev = p; }
+    steps.push([`<div class="rp-row"><span>The march</span><b>${s.cardio.kcal} kcal</b></div>
+      <div class="small muted">${prev ? `Last march: ${prev.cardio.kcal} kcal.` : 'Your first march. This is now the mark to beat.'}</div>`, 700]);
+  } else {
+    const duels = sessionDuels(s);
+    steps.push([s.exercises.map((x, k) => `<div class="rp-row" style="animation-delay:${350 + k * 220}ms"><span>${esc(exById(x.exId).name)}</span>
+      <span class="duel small ${duels[k].result}" style="margin:0">${DUEL_LABEL[duels[k].result]}</span></div>`).join(''), s.exercises.length * 220 + 500]);
+  }
+  steps.push([`<div class="rp-grade ${GRADE_CLS[ev.grade]}">${GRADE[ev.grade]}</div>
+    <div class="small">${res && res.line ? storyText(res.line) : esc(pickLine(OUTCOME[ev.grade], n))}</div>`, 900]);
+
+  const speaker = (ev.beside && q.byId(ev.beside)) || q.mate('lead') || q.mate('medic');
+  const notes = squadNotes(ev, q);
+  if (speaker || notes.length) {
+    steps.push([`<div class="house">Your section</div>${speaker ? comradeHTML(speaker, say(speaker, ev.grade, n) || say(speaker, 'win', n)) : ''}
+      ${notes.map(t => `<div class="small rp-note">${esc(t)}</div>`).join('')}`, 900]);
+  }
+
+  const won = [];
+  if (after.rank !== before.rank) won.push(`<div class="rp-won">${SLOT_ICON.shield}<span>Promoted to <b>${esc(after.rank)}</b></span></div>`);
+  GEAR.forEach(sl => {
+    if (after.eq[sl.slot] !== before.eq[sl.slot]) won.push(`<div class="rp-won">${SLOT_ICON[sl.slot]}<span>New kit: <b>${esc(slotTiers(sl).find(it => it.id === after.eq[sl.slot]).name)}</b></span></div>`);
+  });
+  MEDALS.filter(m => after.medals.includes(m.id) && !before.medals.includes(m.id)).map(m => themed('medals', m))
+    .forEach(m => won.push(`<div class="rp-won medal-won">${medalSVG(m, true)}<span>Medal: <b>${esc(m.name)}</b><br><span class="muted">${esc(m.desc)}</span></span></div>`));
+  (s.prs || []).forEach(p => won.push(`<div class="rp-won">${IC.trophy}<span>Personal best: <b>${esc(exById(p.exId).name)}</b> ${p.w ? `${fmt(p.w)} ${uW()} × ${p.r}` : `${p.r} reps`}</span></div>`));
+  after.g.holds.forEach((hd, k) => { if (after.holds[k] > before.holds[k]) won.push(`<div class="rp-won">${hd.icon}<span><b>${esc(hd.name)}</b> reached level ${hd.lvl}</span></div>`); });
+  const nx = nextUnlock(after.g);
+  steps.push([`<div class="house">${won.length ? 'Earned today' : 'Next in reach'}</div>${won.join('')}
+    ${nx ? `<div class="small muted rp-note">${won.length ? 'Next' : 'Closest'}: ${esc(nx.name)}. ${esc(nx.how)}: ${progressText(after.g, nx)}.</div>` : ''}`, 700]);
+
+  let at = 350;
+  const blocks = steps.map(([html, wait]) => { const b = `<div class="rp-step" style="animation-delay:${at}ms">${html}</div>`; at += wait; return b; }).join('');
+  let el = $('#report');
+  if (!el) { el = document.createElement('div'); el.id = 'report'; document.body.appendChild(el); }
+  el.innerHTML = `<div class="rp" data-act="skipreport"><div class="rp-head"><div class="house">After-action report · ${isTraining(n) ? 'Training' : 'Mission'} ${n}</div>
+    <h2>${st ? esc(st.t) : esc(s.name)}</h2></div>${blocks}
+    <button class="btn primary block rp-step" style="animation-delay:${at}ms" data-act="closereport">Continue</button>
+    <div class="small muted center rp-step" style="animation-delay:${at}ms">Tap anywhere to skip ahead.</div></div>`;
+  el.hidden = false; el.scrollTop = 0;
+  document.body.classList.add('reporting');
+}
+function closeReport() { const el = $('#report'); if (el) { el.hidden = true; el.innerHTML = ''; } document.body.classList.remove('reporting'); }
+
+/* ============================== the roster ============================== */
+const POST_LABEL = { lead: 'Leads the section', push: 'Beside you on Push days', pull: 'Beside you on Pull days', legs: 'Beside you on Legs days', cardio: 'Beside you on Treadmill days', medic: 'Tends the wounded' };
+const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+function mateStatus(m) { // [tag colour, tag text, longer line]
+  if (m.status === 'gone') return ['', 'Lost', m.fate || 'No longer with the section.'];
+  if (m.status === 'wounded') return ['crumbling', 'Wounded', `Back in the line after ${plural(m.backIn, 'more mission')}. A decisive victory brings that a mission closer.`];
+  return ['strong', 'Fit for duty', ''];
+}
+const mateRecord = m => [m.post === 'lead' || m.post === 'medic' ? '' : `${plural(m.stats.beside, 'mission')} beside you`, plural(m.stats.commend, 'commendation'),
+  m.stats.wounds ? `wounded ${m.stats.wounds === 1 ? 'once' : m.stats.wounds + ' times'}` : 'never wounded'].filter(Boolean).join(' · ');
+function squadCardHTML() { // the small card on the House tab
+  const q = squad(), serving = q.members.filter(m => m.status === 'fit' || m.status === 'wounded');
+  if (!serving.length) return '';
+  const fitN = serving.filter(m => m.status === 'fit').length, hurt = serving.filter(m => m.status === 'wounded');
+  return `<button class="card section-card" data-act="squad"><div class="row between"><h3>Your section</h3><span class="link">Roster ›</span></div>
+    <div class="faces">${serving.map(portraitSVG).join('')}</div>
+    <div class="small muted">${fitN} of ${serving.length} fit for duty${hurt.length ? ` · ${hurt.map(m => esc(m.name)).join(', ')} wounded` : ''}</div></button>`;
+}
+function renderSquad() {
+  const q = squad(), N = S.sessions.length;
+  const serving = q.members.filter(m => m.status === 'fit' || m.status === 'wounded'), gone = q.members.filter(m => m.status === 'gone');
+  const row = m => { const [cls, label] = mateStatus(m);
+    return `<button class="card mate ${m.status}" data-act="comrade" data-id="${esc(m.id)}">${portraitSVG(m)}<div class="grow">
+      <div class="row between"><b>${esc(m.name)}</b><span class="tag ${cls}">${label}${m.status === 'wounded' ? ` · ${m.backIn}` : ''}</span></div>
+      <div class="small muted">${esc(m.role)} · ${POST_LABEL[m.post]}</div>
+      <div class="small muted">${m.status === 'gone' && m.fate ? esc(m.fate) : mateRecord(m)}</div></div></button>`; };
+  let h = head('Your section', `${serving.filter(m => m.status === 'fit').length} of ${serving.length} fit for duty`) + '<main>';
+  h += `<p class="small muted" style="margin-top:0">These are the soldiers who fight beside you. How you train decides what happens to them. A decisive victory earns one of them a commendation.
+    A hard-won one leaves somebody wounded for three missions.</p>`;
+  h += serving.map(row).join('');
+  if (gone.length) h += '<div class="grp">Lost</div>' + gone.map(row).join('');
+  const log = [];
+  for (let n = N; n >= 1 && log.length < 6; n--) squadNotes(q.events[n - 1], q).forEach(t => log.push(`<div class="entry"><span class="small muted" style="white-space:nowrap">Mission ${n}</span><span class="small" style="text-align:right">${esc(t)}</span></div>`));
+  h += `<section class="card"><h3>Section log</h3>${log.length ? log.join('') : '<div class="small muted">Nothing to report yet. The log fills in once your baselines are set and the missions begin.</div>'}</section>`;
+  return h + '</main>';
+}
+function openComradeSheet(id) {
+  const m = squad().byId(id);
+  if (!m) return;
+  const [cls, label, more] = mateStatus(m), day = Math.floor(Date.now() / DAY);
+  const line = m.status === 'fit' ? say(m, 'before', day + m.name.length) : '';
+  openSheet(`<div class="center"><div class="face-big">${portraitSVG(m)}</div><h3>${esc(m.name)}</h3>
+    <div class="small muted">${esc(m.role)} · ${POST_LABEL[m.post]}</div>
+    <div style="margin:8px 0"><span class="tag ${cls}">${label}</span></div></div>
+    ${m.bio ? `<p class="small">${esc(m.bio)}</p>` : ''}
+    ${more ? `<p class="small" style="color:var(--gold)">${esc(more)}</p>` : ''}
+    ${line ? `<p class="small said">“${esc(line)}”</p>` : ''}
+    <p class="small muted">${mateRecord(m)}</p>
+    <button class="btn ghost block" data-act="closesheet">Close</button>`);
+}
+
 /* ============================== character sheet ============================== */
 // Gear and medals are earned from real training and from story progress.
 // Like the rest of the House, they are worked out from the history, not stored.
@@ -767,7 +1128,8 @@ function renderSheet() {
     <div class="slots">${GEAR.slice(3).map(slotBtn).join('')}</div></div>
     <div class="center" style="margin-top:8px"><div class="big">${esc(rankAt(N))} ${esc(soldierName())}</div>
     <div class="small muted">${posted}</div>
-    <div class="small muted">Tap a slot to see the item and what comes next.</div></div></section>`;
+    <div class="small muted">Tap a slot to see the item and what comes next.</div></div>
+    <button class="btn sm block" data-act="squad" style="margin-top:10px">Your section</button></section>`;
 
   const gain = strengthGain(), ws = weightStats();
   const firstW = ws.W && ws.W.length > 1 ? ws.W[0].w : null;
@@ -881,6 +1243,7 @@ function goBack() {
   else { V = { screen: 'today' }; render(); }
 }
 window.addEventListener('popstate', () => {
+  if (document.body.classList.contains('reporting')) { closeReport(); history.pushState({ n: stack.length }, ''); return; }
   if (!$('#sheet').hidden) { hideSheet(); history.pushState({ n: stack.length }, ''); return; }
   if (stack.length) { V = stack.pop(); render(); window.scrollTo(0, V.y || 0); }
 });
@@ -963,11 +1326,14 @@ function finishWorkout() {
     sess = { id: d.id, routineId: d.routineId, name: d.name, type: 'strength', start: d.start, end: Date.now(), exercises };
     sess.prs = findPRs(exercises, d.start);
   }
+  const before = snapshot();
   S.sessions.push(sess); S.sessions.sort((a, b) => a.start - b.start);
   S.draft = null; rest = null;
   save('sessions', 'draft');
+  const after = snapshot();
   V = { screen: 'session', id: sess.id, fresh: true };
   render(); window.scrollTo(0, 0);
+  openReport(sess, before, after);
 }
 
 function sessionSummary(s) {
@@ -1025,6 +1391,8 @@ function renderToday() {
     <div class="title">Today</div><div class="sub">${new Date().toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' })}</div></div></header><main>
     <p class="quote">“${esc(mentorLine())}”</p>`;
   h += todayStoryHTML();
+  const rm = S.settings.soldier == null && STORY ? null : comradeRemark();
+  if (rm && rm.text) h += `<button class="card section-card" data-act="squad">${comradeHTML(rm.m, rm.text)}</button>`;
 
   if (S.draft) {
     h += `<button class="card resume" data-act="resume"><div class="small muted">In progress · started ${fmtTime(S.draft.start)}</div>
@@ -1074,20 +1442,19 @@ function renderWorkout() {
   const d = S.draft;
   if (d.type === 'cardio') return renderCardio(d);
   let h = head(d.name, `<span id="elapsed">${fmtClock((Date.now() - d.start) / 1000)}</span>`, '<button class="btn primary" data-act="finish">Finish</button>');
-  h += '<main>' + workoutStoryHTML(d);
+  h += '<main>' + workoutStoryHTML(d) + battleTopHTML(d);
   d.exercises.forEach((x, i) => {
     const e = exById(x.exId);
     const last = lastPerformance(x.exId);
     const allDone = x.sets.length && x.sets.every(s => s.done);
     const bw = e.equip === 'bodyweight';
-    const dl = liveDuel(x);
     h += `<section class="card ex${allDone ? ' complete' : ''}" id="ex-${i}">
       <div class="ex-head"><div class="grow"><h3 class="tap" data-act="exinfo" data-ex="${esc(x.exId)}">${esc(e.name)}</h3>
       <div class="muted small">${EQUIP[e.equip] || ''} · ${x.sets.length} × ${x.repMin}–${x.repMax} · rest ${fmtClock(x.rest)}</div></div>
       <button class="icon" data-act="exmenu" data-i="${i}" aria-label="Exercise options">⋯</button></div>
       ${e.tip ? `<div class="tip small">${esc(e.tip)}</div>` : ''}
       ${last ? `<div class="last small">Last (${shortDate(last.date)}): ${last.sets.map(s => `${num(s.w) ? fmt(s.w) + '×' : ''}${s.r}`).join(', ')}</div>` : ''}
-      <div class="duel small ${dl.cls}" id="duel-${i}">${duelInner(dl)}</div>
+      ${foeHTML(x, i)}
       ${x.hint ? `<div class="hint small${x.hint.applyW != null ? ' tap' : ''}"${x.hint.applyW != null ? ` data-act="applyhint" data-i="${i}"` : ''}>${esc(x.hint.text)}${x.hint.applyW != null ? ' <b>Tap to apply.</b>' : ''}</div>` : ''}
       <div class="sets"><div class="set head"><span>Set</span><span>${bw ? '+' + uW() : uW()}</span><span>Reps</span><span>Done</span></div>
       ${x.sets.map((s, j) => `<div class="set${s.done ? ' done' : ''}"><span class="n">${j + 1}</span>
@@ -1116,7 +1483,7 @@ function cardioCalcHTML(c) {
 function renderCardio(d) {
   const c = d.cardio;
   let h = head(d.name, 'Cardio', '<button class="btn primary" data-act="finish">Finish</button>');
-  h += `<main>${workoutStoryHTML(d)}<section class="card"><div class="small muted center">Time on treadmill</div><div class="hero-clock" id="elapsed">${fmtClock((Date.now() - d.start) / 1000)}</div>
+  h += `<main>${workoutStoryHTML(d)}${battleTopHTML(d)}<section class="card"><div class="small muted center">Time on treadmill</div><div class="hero-clock" id="elapsed">${fmtClock((Date.now() - d.start) / 1000)}</div>
     <button class="btn ghost sm block" data-act="usetime">Use this time as minutes</button></section>
     <section class="card"><div class="fields">
       <label>Minutes<input inputmode="decimal" data-cf="minutes" value="${esc(c.minutes)}"></label>
@@ -1137,6 +1504,8 @@ function renderSession() {
   if (!s) return head('Workout') + '<main><p class="muted">This workout was deleted.</p></main>';
   let h = head(s.name, `${fmtDate(s.start)} · ${fmtTime(s.start)}`) + '<main>';
   h += sessionStoryHTML(s);
+  const sq = squad(), notes = squadNotes(sq.events[S.sessions.indexOf(s)], sq);
+  if (notes.length) h += `<section class="card small"><div class="house">Your section</div>${notes.map(t => `<div>${esc(t)}</div>`).join('')}</section>`;
   if (s.type === 'cardio') {
     const c = s.cardio;
     if (V.fresh) h += `<section class="card celebrate"><div class="big">March complete</div><div class="small muted">Saved to your history.</div></section>`;
@@ -1249,7 +1618,7 @@ function renderSettings() {
     <div class="fields">${Object.keys(incLabels).map(k => `<label>${incLabels[k]} (${uW()})<input inputmode="decimal" data-inc="${k}" value="${esc(st.inc[k])}"></label>`).join('')}</div></section>`;
   h += `<section class="card"><h3>Rest timer</h3>
     <label class="check-row"><input type="checkbox" data-setting="sound"${st.sound ? ' checked' : ''}> Beep when rest is over</label>
-    <label class="check-row"><input type="checkbox" data-setting="vibrate"${st.vibrate ? ' checked' : ''}> Vibrate when rest is over</label>
+    <label class="check-row"><input type="checkbox" data-setting="vibrate"${st.vibrate ? ' checked' : ''}> Vibrate when a blow lands and when rest is over</label>
     <p class="small muted" style="margin:4px 0 0">You set the rest length for each exercise under Workouts below.</p></section>`;
   h += `<section class="card"><h3>Workouts</h3>${S.routines.map(r => `<button class="pick" data-act="editroutine" data-id="${esc(r.id)}">
       <span>${esc(r.name)}</span><span class="muted small">${r.type === 'cardio' ? 'cardio' : r.items.length + ' exercises'} ›</span></button>`).join('')}
@@ -1315,7 +1684,7 @@ function renderHouse() {
   const all = duelRecord(S.sessions.flatMap(sessionDuels));
   let h = `<header class="bar"><button class="crest" data-act="sheet" aria-label="Character sheet">${HAWK}</button><div class="grow"><div class="house">${esc(T.house)}</div>
     <div class="title">Stronghold</div><div class="sub">${esc(rankAt(storyDone()))} ${esc(soldierName())}</div></div></header><main>`;
-  h += campaignCardHTML();
+  h += campaignCardHTML() + squadCardHTML();
 
   h += `<section class="card"><div class="row between"><h3>Standing</h3><span class="tag ${st ? st.cls : 'none'}">${st ? st.title : 'Unproven'}</span></div>
     <div class="meter"><i style="width:${st ? st.pct : 0}%"></i></div>
@@ -1394,14 +1763,14 @@ function renderEntry() {
 }
 
 const SCREENS = {
-  archive: renderArchive, entry: renderEntry, sheet: renderSheet,
+  archive: renderArchive, entry: renderEntry, sheet: renderSheet, squad: renderSquad,
   today: renderToday, house: renderHouse, history: renderHistory, weight: renderWeight, settings: renderSettings,
   workout: renderWorkout, session: renderSession, exercise: renderExercise, routine: renderRoutine, customs: renderCustoms
 };
 const TABS = ['today', 'house', 'history', 'weight', 'settings'];
 
 function render() {
-  duelCache.clear();
+  duelCache.clear(); bestMemo.clear(); squadMemo = null;
   if (V.screen === 'workout' && !S.draft) V = { screen: 'today' };
   $('#app').innerHTML = (SCREENS[V.screen] || renderToday)();
   const tabbed = TABS.includes(V.screen);
@@ -1445,6 +1814,10 @@ const A = {
   sheet() { if (V.screen !== 'sheet') go({ screen: 'sheet' }); },
   slot(t) { openSlotSheet(t.dataset.id); },
   medal(t) { openMedalSheet(t.dataset.id); },
+  squad() { if (V.screen !== 'squad') go({ screen: 'squad' }); },
+  comrade(t) { openComradeSheet(t.dataset.id); },
+  skipreport() { const r = document.querySelector('#report .rp'); if (r) r.classList.add('skip'); },
+  closereport() { closeReport(); },
   entry(t) { go({ screen: 'entry', kind: t.dataset.kind, id: t.dataset.id }); },
   qweight() {
     const w = num($('#qw').value);
@@ -1470,6 +1843,7 @@ const A = {
     row.classList.toggle('done', s.done);
     $('#ex-' + i).classList.toggle('complete', x.sets.every(q => q.done));
     updateDuel(i);
+    if (s.done) { const f = foeState(x); if (f) strike(i, f.blows[j]); }
     save('draft');
   },
   addset(t, i) {
