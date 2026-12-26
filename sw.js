@@ -1,5 +1,5 @@
 // Offline support. Bump CACHE when you change any file so phones pick up the update.
-const CACHE = 'gymlog-v6';
+const CACHE = 'gymlog-v7';
 const ASSETS = [
   './', 'index.html', 'css/app.css', 'js/db.js', 'js/defaults.js', 'js/app.js',
   'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png'
